@@ -24,15 +24,15 @@ canvas{display:block;width:100vw;height:100vh;height:100dvh}
 "use strict";
 {
 // ============================================================ setup
-const VERSION = "1.0";
+const VERSION = "1.1";
 const SB_URL = "https://inwwycumadxxcfrblfgw.supabase.co";
 const SB_KEY = "sb_publishable__mQwX03JiDDI4IJvzOXUEA_aGGrjVfy";
 const NATIVE = typeof window.Android !== "undefined";
 const PLATFORM = NATIVE ? "android" : "web";
 
-const AW = 320, AH = 180;          // arena size in game units
+const AW = 200, AH = 300;          // tall portrait arena, in game units
 const G = 300, FLAP = 118, VY_MIN = -170, VX_MAX = 120, RUN_MAX = 70;
-const LAVA_Y = 170, STEP = 1 / 120, HALF = 6, TALL = 14;
+const LAVA_Y = 288, STEP = 1 / 120, HALF = 6, TALL = 14;
 
 const GOLD = "rgb(255,196,87)", INK = "rgb(250,244,232)", MUTED = "rgb(186,172,210)";
 const EMBER = "rgb(255,120,60)", PANEL = "rgba(22,12,40,0.9)", CYAN = "rgb(120,230,255)";
@@ -57,15 +57,16 @@ const TYPES = {
 };
 
 const LEDGES = [
-  { x: 0, y: 60, w: 44 }, { x: 276, y: 60, w: 44 },
-  { x: 124, y: 46, w: 72 },
-  { x: 52, y: 96, w: 58 }, { x: 210, y: 96, w: 58 },
-  { x: 128, y: 122, w: 64 },
-  { x: 0, y: 130, w: 34 }, { x: 286, y: 130, w: 34 },
+  { x: 0, y: 70, w: 36 }, { x: 164, y: 70, w: 36 },
+  { x: 72, y: 48, w: 56 },
+  { x: 22, y: 116, w: 52 }, { x: 126, y: 116, w: 52 },
+  { x: 70, y: 164, w: 60 },
+  { x: 0, y: 208, w: 42 }, { x: 158, y: 208, w: 42 },
+  { x: 74, y: 236, w: 52 },
 ];
-const GROUND = [{ x: 0, y: 160, w: 96, ground: true }, { x: 224, y: 160, w: 96, ground: true }];
-const BRIDGE = { x: 96, y: 160, w: 128, ground: true, bridge: true };
-const PADS = [[160, 46], [22, 60], [298, 60], [160, 122], [81, 96], [239, 96]];
+const GROUND = [{ x: 0, y: 276, w: 60, ground: true }, { x: 140, y: 276, w: 60, ground: true }];
+const BRIDGE = { x: 60, y: 276, w: 80, ground: true, bridge: true };
+const PADS = [[100, 48], [18, 70], [182, 70], [48, 116], [152, 116], [100, 164]];
 const PH = 6; // platform thickness
 
 // ============================================================ sound
@@ -173,7 +174,7 @@ function physics(r, dt) {
 
 function flap(r, dir) {
   r.vy = Math.max(r.vy - FLAP, VY_MIN);
-  if (dir) { r.vx += dir * 26; r.face = dir; }
+  if (dir) { r.vx += dir * 26; r.face = dir > 0 ? 1 : -1; }
   r.onGround = false; r.flapAnim = 0.18;
 }
 
@@ -190,7 +191,7 @@ function newGame() {
 }
 
 function spawnPlayer() {
-  player = makeRider(160, 122, "player");
+  player = makeRider(100, 164, "player");
   player.face = 1; player.inv = 3; player.spawnT = 0.6;
 }
 
@@ -298,12 +299,12 @@ function ai(e, dt, target) {
     const dx = wrapDx(target.x - e.x);
     if (e.type !== "bounder" && Math.abs(dx) > 16) e.face = dx > 0 ? 1 : -1;
   } else {
-    if (e.turnT <= 0) { e.target = rand(40, 140); e.turnT = rand(2, 4); if (Math.random() < 0.3) e.face = -e.face; }
+    if (e.turnT <= 0) { e.target = rand(40, 230); e.turnT = rand(2, 4); if (Math.random() < 0.3) e.face = -e.face; }
     want = e.target;
   }
-  if (e.type === "bounder" && e.turnT <= 0) { e.turnT = rand(1.5, 3.5); e.target = rand(40, 140); if (Math.random() < 0.35) e.face = -e.face; }
+  if (e.type === "bounder" && e.turnT <= 0) { e.turnT = rand(1.5, 3.5); e.target = rand(40, 230); if (Math.random() < 0.35) e.face = -e.face; }
   if (e.type === "bounder") want = (want + e.target) / 2;
-  if (e.y > 140) want = Math.min(want, 110);
+  if (e.y > 252) want = Math.min(want, 210);
   if (e.y > want + 3 && e.flapCd <= 0) {
     flap(e, 0); e.flapCd = T.gap * rand(0.8, 1.25);
   }
@@ -330,7 +331,7 @@ function step(dt) {
     if (input.flapPressed) { flap(p, dir); Sound.play("flap", 0.5, rand(0.9, 1.1)); input.flapPressed = false; p.flapCd = 0.22; }
     else if (input.flap) { p.flapCd -= dt; if (p.flapCd <= 0) { flap(p, dir); Sound.play("flap", 0.4, rand(0.9, 1.1)); p.flapCd = 0.22; } }
     if (dir) {
-      if (p.onGround) { p.vx += dir * 260 * dt; p.vx = Math.max(-RUN_MAX, Math.min(RUN_MAX, p.vx)); p.face = dir; }
+      if (p.onGround) { p.vx += dir * 260 * dt; p.vx = Math.max(-RUN_MAX, Math.min(RUN_MAX, p.vx)); p.face = dir > 0 ? 1 : -1; }
       else { p.vx += dir * 30 * dt; }
     } else if (p.onGround) p.vx *= 1 - 6 * dt;
     if (p.flapAnim > 0) p.flapAnim -= dt;
@@ -442,7 +443,7 @@ function step(dt) {
     if (!hand) {
       const cands = (p && p.alive ? [p] : []).concat(enemies.filter(e => e.spawnT <= 0));
       for (const r of cands) {
-        if (overPit(r) && r.y > 148 && Math.random() < 1.6 * dt) {
+        if (overPit(r) && r.y > 264 && Math.random() < 1.6 * dt) {
           hand = { who: r, grip: 1, t: 0 }; r.grabbed = 1;
           Sound.play("grab"); if (r === p) { buzz(40); floater("Flap to break free!", p.x, p.y - 24, EMBER); }
           break;
@@ -468,14 +469,14 @@ function step(dt) {
   const wyrmAt = Math.max(30, 55 - wave * 2);
   if (!wyrm && waveT > wyrmAt && (enemies.length || spawnQueue.length || eggs.length)) {
     const side = Math.random() < 0.5 ? -1 : 1;
-    wyrm = { x: side < 0 ? AW + 10 : -10, y: rand(40, 120), vx: -side * 100, face: -side, t: 0 };
+    wyrm = { x: side < 0 ? AW + 10 : -10, y: rand(40, 230), vx: -side * 90, face: -side, t: 0 };
     Sound.play("screech"); floater("The wyrm awakens!", AW / 2, 70, EMBER);
   }
   if (wyrm) {
     wyrm.t += dt;
-    const ty = p && p.alive ? p.y - 8 : 90;
+    const ty = p && p.alive ? p.y - 8 : 160;
     wyrm.y += Math.max(-60, Math.min(60, (ty - wyrm.y) * 1.5)) * dt + Math.sin(wyrm.t * 5) * 20 * dt;
-    wyrm.y = Math.max(20, Math.min(150, wyrm.y));
+    wyrm.y = Math.max(20, Math.min(262, wyrm.y));
     wyrm.x = ((wyrm.x + wyrm.vx * dt) % AW + AW) % AW;
     if (Math.random() < 0.25 * dt) { wyrm.vx = -wyrm.vx; wyrm.face = -wyrm.face; Sound.play("screech", 0.5); }
     if (p && p.alive && p.spawnT <= 0) {
@@ -551,13 +552,16 @@ function fetchBoard() {
 }
 
 // ============================================================ input
+// left half of the screen: floating joystick (analog left/right); right half: flap
+let stick = null; // { id, cx, cy, x, y }
 function regionInput() {
-  // left half of the screen steers (left or right of the divider), right half flaps
   let dir = 0, fl = false;
-  const div = leftDivider();
-  for (const tp of touches.values()) {
-    if (tp.x < Wpx / 2) dir = tp.x < div ? -1 : 1;
-    else fl = true;
+  for (const [id, tp] of touches) {
+    if (stick && id === stick.id) {
+      const r = stickRadius(), dx = Math.max(-r, Math.min(r, stick.x - stick.cx));
+      const v = dx / r;
+      dir = Math.abs(v) < 0.18 ? 0 : v;
+    } else if (tp.x >= Wpx / 2) fl = true;
   }
   if (keyDir.l) dir = -1;
   if (keyDir.r) dir = 1;
@@ -577,6 +581,7 @@ cv.addEventListener("pointerdown", e => {
     if (b) { b.action(); return; }
     touches.set(e.pointerId, { x, y });
     if (x >= Wpx / 2) pressFlap();
+    else if (!stick) stick = { id: e.pointerId, cx: x, cy: y, x, y };
     regionInput();
   } else if (stT > 0.25) {
     const b = hitBtn(x, y);
@@ -585,12 +590,17 @@ cv.addEventListener("pointerdown", e => {
 }, { passive: false });
 cv.addEventListener("pointermove", e => {
   if (!touches.has(e.pointerId)) return;
-  const tp = touches.get(e.pointerId), wasRight = tp.x >= Wpx / 2;
+  const tp = touches.get(e.pointerId);
   tp.x = e.clientX; tp.y = e.clientY;
-  if (!wasRight && tp.x >= Wpx / 2) pressFlap();
+  if (stick && stick.id === e.pointerId) {
+    stick.x = tp.x; stick.y = tp.y;
+    // let the base follow a thumb that slides far past the edge
+    const r = stickRadius(), dx = stick.x - stick.cx;
+    if (Math.abs(dx) > r * 1.6) stick.cx = stick.x - Math.sign(dx) * r * 1.6;
+  }
   regionInput();
 });
-const endTouch = e => { touches.delete(e.pointerId); regionInput(); };
+const endTouch = e => { touches.delete(e.pointerId); if (stick && stick.id === e.pointerId) stick = null; regionInput(); };
 cv.addEventListener("pointerup", endTouch);
 cv.addEventListener("pointercancel", endTouch);
 cv.addEventListener("contextmenu", e => e.preventDefault());
@@ -612,7 +622,7 @@ window.addEventListener("keyup", e => {
   regionInput();
 });
 document.addEventListener("visibilitychange", () => { if (document.hidden && st === "PLAY") go("PAUSE"); });
-function go(s) { st = s; stT = 0; touches.clear(); regionInput(); }
+function go(s) { st = s; stT = 0; touches.clear(); stick = null; regionInput(); }
 // Android back button (and Escape): returns true if the game handled it
 window.onAndroidBack = () => {
   if (st === "PLAY") { go("PAUSE"); return true; }
@@ -624,21 +634,33 @@ window.onAndroidPause = () => { if (st === "PLAY") go("PAUSE"); };
 function toTitle() { enemies = []; eggs = []; wyrm = null; hand = null; bridgeOn = true; go("TITLE"); }
 
 // ============================================================ layout
+const HUD_H = 60;
+function ctlHeight() { return Math.max(150, Math.min(240, Hpx * 0.24)); }
+function stickRadius() { return Math.max(40, Math.min(64, Wpx * 0.13)); }
 function resize() {
   dpr = Math.min(window.devicePixelRatio || 1, 3);
   Wpx = window.innerWidth; Hpx = window.innerHeight;
   cv.width = Math.round(Wpx * dpr); cv.height = Math.round(Hpx * dpr);
-  S = Math.min(Wpx / AW, Hpx / AH);
-  OX = (Wpx - AW * S) / 2; OY = (Hpx - AH * S) / 2;
+  const availH = Hpx - HUD_H - ctlHeight();
+  S = Math.min(Wpx / AW, availH / AH);
+  OX = (Wpx - AW * S) / 2; OY = HUD_H + (availH - AH * S) / 2;
 }
 window.addEventListener("resize", resize);
-function ctlSize() { return Math.max(56, Math.min(92, Hpx * 0.2)); }
-function leftDivider() { const b = ctlSize(), m = 12; return m + b + 4; }
 
 // ============================================================ drawing
 function label(s, x, y, size, color, bold = false, align = "center") {
   ctx.font = `${bold ? 700 : 400} ${size}px system-ui,-apple-system,Segoe UI,Roboto,sans-serif`;
   ctx.textAlign = align; ctx.fillStyle = color; ctx.fillText(s, x, y);
+}
+function wrapText(str, maxW, size) {
+  ctx.font = `400 ${size}px system-ui,-apple-system,Segoe UI,Roboto,sans-serif`;
+  const out = []; let line = "";
+  for (const w of str.split(" ")) {
+    const tryL = line ? line + " " + w : w;
+    if (ctx.measureText(tryL).width > maxW && line) { out.push(line); line = w; } else line = tryL;
+  }
+  if (line) out.push(line);
+  return out;
 }
 function rrect(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
 function button(x, y, w, h, s, opt, action) {
@@ -667,11 +689,11 @@ function arena(fn) {
 function drawWorld() {
   // distant sky castle and stars
   ctx.fillStyle = "rgba(255,255,255,0.5)";
-  for (let i = 0; i < 40; i++) { const sx = (i * 73.3) % AW, sy = (i * 37.7) % 90; ctx.fillRect(sx, sy, 0.6, 0.6); }
+  for (let i = 0; i < 40; i++) { const sx = (i * 73.3) % AW, sy = (i * 37.7) % 200; ctx.fillRect(sx, sy, 0.6, 0.6); }
   ctx.fillStyle = "rgba(30,14,50,0.85)";
-  ctx.beginPath(); ctx.moveTo(0, 150);
-  const towers = [[20, 110], [45, 95], [70, 118], [250, 112], [275, 92], [300, 116]];
-  for (const [x, h] of towers) { ctx.lineTo(x - 8, 150); ctx.lineTo(x - 8, h); ctx.lineTo(x, h - 10); ctx.lineTo(x + 8, h); ctx.lineTo(x + 8, 150); }
+  ctx.beginPath(); ctx.moveTo(0, 262);
+  const towers = [[16, 214], [40, 196], [64, 222], [136, 220], [160, 192], [184, 216]];
+  for (const [x, h] of towers) { ctx.lineTo(x - 8, 262); ctx.lineTo(x - 8, h); ctx.lineTo(x, h - 10); ctx.lineTo(x + 8, h); ctx.lineTo(x + 8, 262); }
   ctx.lineTo(AW, 150); ctx.lineTo(AW, AH); ctx.lineTo(0, AH); ctx.closePath(); ctx.fill();
 
   // ember sea
@@ -793,19 +815,26 @@ function drawWyrm(w) {
 }
 
 function drawControls() {
-  const b = ctlSize(), m = 12, yb = Hpx - b - m;
-  const held = input.dir;
-  const btn = (x, sym, on) => {
-    rrect(x, yb, b, b, 16); ctx.fillStyle = on ? "rgba(255,196,87,0.35)" : "rgba(255,255,255,0.12)"; ctx.fill();
-    ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(255,255,255,0.3)"; ctx.stroke();
-    label(sym, x + b / 2, yb + b / 2 + b * 0.14, b * 0.42, "rgba(255,255,255,0.85)", true);
-  };
-  btn(m, "◀", held < 0); btn(m + b + 8, "▶", held > 0);
-  const fr = b * 0.62, fx = Wpx - m - fr - 6, fy = Hpx - m - fr - 6;
+  const h = ctlHeight(), top = Hpx - h;
+  ctx.fillStyle = "rgba(8,4,16,0.55)"; ctx.fillRect(0, top, Wpx, h);
+  ctx.fillStyle = "rgba(255,196,87,0.25)"; ctx.fillRect(0, top, Wpx, 1);
+  // joystick: drawn where the thumb is, or resting in the left half
+  const r = stickRadius();
+  const bx = stick ? stick.cx : Wpx * 0.25, by = stick ? stick.cy : top + h / 2;
+  ctx.beginPath(); ctx.arc(bx, by, r, 0, 6.283); ctx.fillStyle = "rgba(255,255,255,0.08)"; ctx.fill();
+  ctx.lineWidth = 2; ctx.strokeStyle = "rgba(255,255,255,0.28)"; ctx.stroke();
+  label("◀", bx - r * 0.62, by + 6, 16, "rgba(255,255,255,0.4)", true);
+  label("▶", bx + r * 0.62, by + 6, 16, "rgba(255,255,255,0.4)", true);
+  const kx = bx + input.dir * r * (keyDir.l || keyDir.r ? 1 : 1);
+  ctx.beginPath(); ctx.arc(stick ? Math.max(bx - r, Math.min(bx + r, stick.x)) : kx, by, r * 0.45, 0, 6.283);
+  ctx.fillStyle = input.dir ? "rgba(255,196,87,0.7)" : "rgba(255,255,255,0.35)"; ctx.fill();
+  // flap button
+  const fr = Math.min(h * 0.38, Wpx * 0.17), fx = Wpx * 0.75, fy = top + h / 2;
   ctx.beginPath(); ctx.arc(fx, fy, fr, 0, 6.283);
-  ctx.fillStyle = input.flap ? "rgba(255,196,87,0.45)" : "rgba(255,255,255,0.14)"; ctx.fill();
-  ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(255,255,255,0.3)"; ctx.stroke();
-  label("FLAP", fx, fy + 6, Math.max(14, fr * 0.36), "rgba(255,255,255,0.85)", true);
+  ctx.fillStyle = input.flap ? "rgba(255,196,87,0.5)" : "rgba(255,255,255,0.14)"; ctx.fill();
+  ctx.lineWidth = 2; ctx.strokeStyle = "rgba(255,255,255,0.3)"; ctx.stroke();
+  label("FLAP", fx, fy + 7, Math.max(16, fr * 0.34), "rgba(255,255,255,0.9)", true);
+  label("left half: joystick · right half: flap", Wpx / 2, Hpx - 10, 11, "rgba(255,255,255,0.35)");
 }
 
 function drawHud() {
@@ -831,10 +860,11 @@ function panel(x, y, w, h) { rrect(x, y, w, h, 20); ctx.fillStyle = PANEL; ctx.f
 function drawTitle() {
   ctx.fillStyle = "rgba(10,5,20,0.45)"; ctx.fillRect(0, 0, Wpx, Hpx);
   const cx = Wpx / 2, top = Math.max(24, Hpx * 0.1);
-  label("SKYLANCE", cx, top + 44, Math.min(64, Wpx * 0.09), GOLD, true);
-  label("Strike from above. Grab the eggs. Beware the Ember Sea.", cx, top + 74, 15, INK);
-  const bw = Math.min(260, Wpx * 0.4), bx = cx - bw / 2;
-  let y = top + 96;
+  label("SKYLANCE", cx, top + 44, Math.min(60, Wpx * 0.14), GOLD, true);
+  let y = top + 76;
+  for (const l of wrapText("Strike from above. Grab the eggs. Beware the Ember Sea.", Wpx - 48, 15)) { label(l, cx, y, 15, INK); y += 20; }
+  const bw = Math.min(300, Wpx * 0.8), bx = cx - bw / 2;
+  y += 14;
   button(bx, y, bw, 52, "Play", { primary: true, size: 20 }, newGame); y += 62;
   button(bx, y, bw, 44, "High scores", {}, () => { scoresView = "mine"; go("SCORES"); }); y += 54;
   const half = (bw - 8) / 2;
@@ -846,24 +876,23 @@ function drawTitle() {
 
 function drawHelp() {
   ctx.fillStyle = "rgba(10,5,20,0.6)"; ctx.fillRect(0, 0, Wpx, Hpx);
-  const w = Math.min(560, Wpx - 40), x = (Wpx - w) / 2, y = 16, h = Hpx - 32;
+  const w = Math.min(560, Wpx - 24), x = (Wpx - w) / 2, y = 12, h = Hpx - 24;
   panel(x, y, w, h);
   label("How to play", Wpx / 2, y + 40, 24, GOLD, true);
-  const lines = [
-    "Left side: steer with ◀ ▶. Right side: tap FLAP (hold to keep flapping).",
-    "When you crash into an enemy knight, the higher lance wins.",
-    "Level lances just bounce off each other.",
-    "Beaten knights drop eggs. Grab them before they hatch: each one in a row is",
-    "worth more, and catching one in mid-air is worth +500.",
-    "From wave 3 the bridge burns, and the Ember Hand grabs anyone flying low",
-    "over the pit. Flap hard to break free.",
+  const paras = [
+    "Left thumb: the joystick steers left and right. Right thumb: tap FLAP, or hold it to keep flapping.",
+    "When you crash into an enemy knight, the higher lance wins. Level lances bounce off each other.",
+    "Beaten knights drop eggs. Grab them before they hatch: each one in a row is worth more, and a mid-air catch is worth +500.",
+    "From wave 3 the bridge burns, and the Ember Hand grabs anyone flying low over the pit. Flap hard to break free.",
     "Take too long and the wyrm comes. Only a lance to its face stops it.",
-    "Red knights are slow, silver ones hunt you, blue ones are deadly.",
-    "Extra life every 20,000 points. Keyboard: arrows or A/D, Space to flap.",
+    "Red knights are slow, silver ones hunt you, blue ones are deadly. Extra life every 20,000 points.",
   ];
   let ly = y + 74;
-  for (const l of lines) { label(l, Wpx / 2, ly, 13.5, INK); ly += Math.min(24, (h - 130) / lines.length); }
-  button(Wpx / 2 - 80, y + h - 56, 160, 42, "Back", {}, toTitle);
+  for (const p of paras) {
+    for (const l of wrapText(p, w - 40, 14)) { label(l, Wpx / 2, ly, 14, INK); ly += 19; }
+    ly += 10;
+  }
+  button(Wpx / 2 - 80, y + h - 58, 160, 44, "Back", {}, toTitle);
 }
 
 function drawPause() {
@@ -894,11 +923,11 @@ function drawScores() {
   ctx.fillStyle = "rgba(10,5,20,0.6)"; ctx.fillRect(0, 0, Wpx, Hpx);
   const w = Math.min(560, Wpx - 32), x = (Wpx - w) / 2, y = 10, h = Hpx - 20;
   panel(x, y, w, h);
-  label("High scores", x + 20, y + 34, 22, GOLD, true, "left");
-  const tw = 110;
-  button(x + w - tw * 2 - 28, y + 12, tw, 34, "Mine", { selected: scoresView === "mine", size: 13 }, () => { scoresView = "mine"; });
-  button(x + w - tw - 20, y + 12, tw, 34, "Community", { selected: scoresView === "comm", size: 13 }, () => { scoresView = "comm"; fetchBoard(); });
-  let ly = y + 70;
+  label("High scores", Wpx / 2, y + 36, 24, GOLD, true);
+  const tw = (w - 48) / 2;
+  button(x + 20, y + 50, tw, 36, "Mine", { selected: scoresView === "mine", size: 14 }, () => { scoresView = "mine"; });
+  button(x + 28 + tw, y + 50, tw, 36, "Community", { selected: scoresView === "comm", size: 14 }, () => { scoresView = "comm"; fetchBoard(); });
+  let ly = y + 118;
   const bottom = y + h - 56, lx = x + 24, rx = x + w - 24;
   if (scoresView === "comm") {
     const names = ["Today", "This week", "All-time"], sw = (w - 48 - 16) / 3;
@@ -940,8 +969,8 @@ function drawScores() {
 
 function drawRotate() {
   drawBackground();
-  label("Turn your phone sideways", Wpx / 2, Hpx / 2 - 10, 22, GOLD, true);
-  label("Skylance plays in landscape", Wpx / 2, Hpx / 2 + 20, 15, MUTED);
+  label("Turn your phone upright", Wpx / 2, Hpx / 2 - 10, 22, GOLD, true);
+  label("Skylance plays in portrait", Wpx / 2, Hpx / 2 + 20, 15, MUTED);
 }
 
 // ============================================================ main loop
@@ -950,7 +979,7 @@ function frame(ms) {
   lastMs = ms;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   buttons = [];
-  if (Hpx > Wpx * 1.05 && !NATIVE) { drawRotate(); requestAnimationFrame(frame); return; }
+  if (Wpx > Hpx * 1.05 && Hpx < 600 && !NATIVE) { drawRotate(); requestAnimationFrame(frame); return; }
   update(dt);
   drawBackground();
   arena(drawWorld);
