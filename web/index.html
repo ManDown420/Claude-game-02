@@ -24,14 +24,14 @@ canvas{display:block;width:100vw;height:100vh;height:100dvh}
 "use strict";
 {
 // ============================================================ setup
-const VERSION = "1.1";
+const VERSION = "1.2";
 const SB_URL = "https://inwwycumadxxcfrblfgw.supabase.co";
 const SB_KEY = "sb_publishable__mQwX03JiDDI4IJvzOXUEA_aGGrjVfy";
 const NATIVE = typeof window.Android !== "undefined";
 const PLATFORM = NATIVE ? "android" : "web";
 
 const AW = 200, AH = 300;          // tall portrait arena, in game units
-const G = 300, FLAP = 118, VY_MIN = -170, VX_MAX = 120, RUN_MAX = 70;
+const G = 300, FLAP = 100, VY_MIN = -170, VX_MAX = 120, RUN_MAX = 70;
 const LAVA_Y = 288, STEP = 1 / 120, HALF = 6, TALL = 14;
 
 const GOLD = "rgb(255,196,87)", INK = "rgb(250,244,232)", MUTED = "rgb(186,172,210)";
@@ -51,9 +51,9 @@ const buzz = ms => {
 
 // enemy types: points, flap gap, top speed, how far above the player they aim
 const TYPES = {
-  bounder: { pts: 500, gap: 0.5, vmax: 55, above: 0, rider: [220, 70, 60], next: "hunter" },
-  hunter: { pts: 750, gap: 0.38, vmax: 75, above: 10, rider: [205, 210, 225], next: "shadow" },
-  shadow: { pts: 1500, gap: 0.27, vmax: 95, above: 16, rider: [90, 140, 255], next: "shadow" },
+  bounder: { pts: 500, gap: 0.32, vmax: 45, above: 0, rider: [220, 70, 60], next: "hunter" },
+  hunter: { pts: 750, gap: 0.28, vmax: 60, above: 10, rider: [205, 210, 225], next: "shadow" },
+  shadow: { pts: 1500, gap: 0.23, vmax: 78, above: 16, rider: [90, 140, 255], next: "shadow" },
 };
 
 const LEDGES = [
