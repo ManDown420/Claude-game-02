@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Skylance</title>
+<meta name="description" content="Skylance: an arcade jousting game. Flap your giant swift, strike enemy knights from above, grab their eggs, and survive the Ember Sea.">
+<meta name="theme-color" content="#140c26">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Skylance">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<style>
+html,body{margin:0;height:100%;background:#0c0718;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+canvas{display:block;width:100vw;height:100vh;height:100dvh}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+{
+// ============================================================ setup
+const VERSION = "1.0";
+const SB_URL = "https://inwwycumadxxcfrblfgw.supabase.co";
+const SB_KEY = "sb_publishable__mQwX03JiDDI4IJvzOXUEA_aGGrjVfy";
+const NATIVE = typeof window.Android !== "undefined";
+const PLATFORM = NATIVE ? "android" : "web";
+
+const AW = 320, AH = 180;          // arena size in game units
+const G = 300, FLAP = 118, VY_MIN = -170, VX_MAX = 120, RUN_MAX = 70;
+const LAVA_Y = 170, STEP = 1 / 120, HALF = 6, TALL = 14;
+
+const GOLD = "rgb(255,196,87)", INK = "rgb(250,244,232)", MUTED = "rgb(186,172,210)";
+const EMBER = "rgb(255,120,60)", PANEL = "rgba(22,12,40,0.9)", CYAN = "rgb(120,230,255)";
+const rgba = (r, g, b, a) => `rgba(${r | 0},${g | 0},${b | 0},${Math.max(0, Math.min(1, a))})`;
+
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("skylance_" + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("skylance_" + k, JSON.stringify(v)); } catch (e) { } },
+};
+const buzz = ms => {
+  try {
+    if (NATIVE && window.Android.vibrate) window.Android.vibrate(ms);
+    else if (navigator.vibrate) navigator.vibrate(ms);
+  } catch (e) { }
+};
+
+// enemy types: points, flap gap, top speed, how far above the player they aim
+const TYPES = {
+  bounder: { pts: 500, gap: 0.5, vmax: 55, above: 0, rider: [220, 70, 60], next: "hunter" },
+  hunter: { pts: 750, gap: 0.38, vmax: 75, above: 10, rider: [205, 210, 225], next: "shadow" },
+  shadow: { pts: 1500, gap: 0.27, vmax: 95, above: 16, rider: [90, 140, 255], next: "shadow" },
+};
+
+const LEDGES = [
+  { x: 0, y: 60, w: 44 }, { x: 276, y: 60, w: 44 },
+  { x: 124, y: 46, w: 72 },
+  { x: 52, y: 96, w: 58 }, { x: 210, y: 96, w: 58 },
+  { x: 128, y: 122, w: 64 },
+  { x: 0, y: 130, w: 34 }, { x: 286, y: 130, w: 34 },
+];
+const GROUND = [{ x: 0, y: 160, w: 96, ground: true }, { x: 224, y: 160, w: 96, ground: true }];
+const BRIDGE = { x: 96, y: 160, w: 128, ground: true, bridge: true };
+const PADS = [[160, 46], [22, 60], [298, 60], [160, 122], [81, 96], [239, 96]];
+const PH = 6; // platform thickness
+
+// ============================================================ sound
+const Sound = {
+  enabled: store.get("sound", true), ctx: null, buf: {},
+  init() {
+    if (this.ctx) return;
+    try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
+    const rate = this.ctx.sampleRate, TAU = Math.PI * 2;
+    let sd = 7; const n = () => { sd = (sd * 16807) % 2147483647; return sd / 1073741823.5 - 1; };
+    const sw = (t, d, a, b) => Math.sin(TAU * (a * t + (b - a) * t * t / (2 * d)));
+    const make = (name, d, f) => {
+      const len = Math.floor(d * rate), b = this.ctx.createBuffer(1, len, rate), ch = b.getChannelData(0);
+      for (let i = 0; i < len; i++) ch[i] = Math.max(-1, Math.min(1, f(i / rate))) * 0.8;
+      this.buf[name] = b;
+    };
+    make("flap", 0.09, t => n() * 0.35 * Math.sin(Math.PI * t / 0.09) + sw(t, 0.09, 220, 120) * 0.15 * Math.sin(Math.PI * t / 0.09));
+    make("clash", 0.25, t => (Math.sin(TAU * 1760 * t) * 0.4 + Math.sin(TAU * 2637 * t) * 0.25 + n() * 0.2 * Math.exp(-t * 60)) * Math.exp(-t * 14));
+    make("win", 0.4, t => sw(t, 0.4, 900, 300) * Math.exp(-t * 5) * 0.4 + n() * Math.exp(-t * 20) * 0.3);
+    make("egg", 0.25, t => (Math.sin(TAU * 1568 * t) + Math.sin(TAU * 2093 * t) * 0.5) * Math.exp(-t * 12) * 0.35);
+    make("hatch", 0.3, t => sw(t, 0.3, 1200, 2200) * Math.exp(-t * 8) * 0.25 * (Math.sin(TAU * 30 * t) > 0 ? 1 : 0.3));
+    make("die", 0.9, t => sw(t, 0.9, 400, 60) * Math.exp(-t * 2.5) * 0.5 + n() * Math.exp(-t * 5) * 0.3);
+    make("screech", 0.6, t => (sw(t, 0.6, 1400, 700) + n() * 0.6) * Math.sin(Math.PI * t / 0.6) * 0.3);
+    make("wave", 0.7, t => { const k = Math.floor(t / 0.14); const f = [523, 659, 784, 1047, 1047][Math.min(k, 4)]; return Math.sin(TAU * f * t) * Math.exp(-(t - k * 0.14) * 9) * 0.3; });
+    make("life", 0.5, t => Math.sin(TAU * (880 + 440 * Math.floor(t / 0.12)) * t) * Math.exp(-t * 4) * 0.3);
+    make("grab", 0.5, t => (n() * 0.5 + sw(t, 0.5, 80, 50) * 0.5) * Math.exp(-t * 3) * 0.5);
+    make("click", 0.04, t => Math.sin(TAU * 1200 * t) * Math.exp(-t * 80) * 0.4);
+  },
+  unlock() { this.init(); if (this.ctx && this.ctx.state === "suspended") this.ctx.resume(); },
+  play(name, vol = 1, pitch = 1) {
+    if (!this.enabled || !this.ctx || !this.buf[name]) return;
+    const s = this.ctx.createBufferSource(), g = this.ctx.createGain();
+    s.buffer = this.buf[name]; s.playbackRate.value = pitch; g.gain.value = vol;
+    s.connect(g); g.connect(this.ctx.destination); s.start();
+  },
+};
+
+// ============================================================ state
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+let Wpx = 0, Hpx = 0, dpr = 1, S = 1, OX = 0, OY = 0;   // screen size and arena transform
+let st = "TITLE", stT = 0, buttons = [];
+let t = 0, acc = 0, lastMs = 0;
+
+let player = null, enemies = [], eggs = [], parts = [], floaters = [], wyrm = null, hand = null;
+let score = 0, lives = 3, wave = 0, waveT = 0, nextLifeAt = 20000, spawnQueue = [], spawnT = 0;
+let bannerT = 0, bannerText = "", eggChain = 0, diedThisWave = false, clearT = -1, bridgeOn = true, bridgeBurn = 0;
+let respawnT = 0, gameT = 0, bestWave = 0, newBest = false, lastRank = 0;
+let input = { dir: 0, flap: false, flapPressed: false };
+let keyDir = { l: false, r: false }, keyFlap = false;
+const touches = new Map();
+
+let nickname = store.get("nick", ""), postScores = store.get("post", true);
+let postMsg = "", postColor = MUTED, scoresView = "mine", commRange = 2;
+let comm = { key: "", list: [], loading: false, error: "" };
+
+// ============================================================ helpers
+const wrapDx = d => { while (d > AW / 2) d -= AW; while (d < -AW / 2) d += AW; return d; };
+const rand = (a, b) => a + Math.random() * (b - a);
+const platforms = () => bridgeOn ? LEDGES.concat(GROUND, [BRIDGE]) : LEDGES.concat(GROUND);
+function burst(x, y, c, n, sp, life = 0.6) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * 6.283, s = sp * (0.3 + Math.random());
+    parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - sp * 0.3, life: life * (0.6 + Math.random() * 0.6), c });
+  }
+}
+const floater = (s, x, y, c = GOLD) => floaters.push({ s, x, y, life: 1.2, c });
+function addScore(n, x, y) {
+  score += n;
+  if (x !== undefined) floater(String(n), x, y);
+  while (score >= nextLifeAt) { lives++; nextLifeAt += 20000; Sound.play("life"); floater("Extra life!", AW / 2, 80, CYAN); }
+}
+
+function makeRider(x, y, type) {
+  return { x, y, py: y, vx: 0, vy: 0, face: Math.random() < 0.5 ? -1 : 1, type, onGround: false, flapCd: 0,
+    flapAnim: 0, alive: true, inv: 0, target: y, turnT: rand(1, 3), grabbed: 0, spawnT: 0.8 };
+}
+
+// ============================================================ physics
+function physics(r, dt) {
+  r.py = r.y;
+  if (r.grabbed > 0) {
+    r.vx *= 1 - 4 * dt; r.vy = 26; r.x += r.vx * dt; r.y += r.vy * dt;
+    if (r.y >= LAVA_Y) return "lava";
+    return null;
+  }
+  r.vy += G * dt;
+  if (r.vy > 160) r.vy = 160;
+  if (!r.onGround) r.vx *= 1 - 0.15 * dt;
+  r.vx = Math.max(-VX_MAX, Math.min(VX_MAX, r.vx));
+  r.x += r.vx * dt; r.y += r.vy * dt;
+  r.x = (r.x % AW + AW) % AW;
+  if (r.y - TALL < 2) { r.y = TALL + 2; r.vy = Math.abs(r.vy) * 0.4; }
+  r.onGround = false;
+  for (const p of platforms()) {
+    if (r.x + HALF <= p.x || r.x - HALF >= p.x + p.w) continue;
+    if (r.vy >= 0 && r.py <= p.y + 0.5 && r.y >= p.y) { r.y = p.y; r.vy = 0; r.onGround = true; continue; }
+    if (r.vy < 0 && r.py - TALL >= p.y + PH - 0.5 && r.y - TALL < p.y + PH) { r.y = p.y + PH + TALL; r.vy = Math.abs(r.vy) * 0.3; continue; }
+    if (r.y > p.y + 1 && r.y - TALL < p.y + PH) {     // side hit
+      r.x = r.vx > 0 ? p.x - HALF : p.x + p.w + HALF; r.vx = -r.vx * 0.5;
+    }
+  }
+  if (r.y >= LAVA_Y) return "lava";
+  return null;
+}
+
+function flap(r, dir) {
+  r.vy = Math.max(r.vy - FLAP, VY_MIN);
+  if (dir) { r.vx += dir * 26; r.face = dir; }
+  r.onGround = false; r.flapAnim = 0.18;
+}
+
+const overPit = r => !bridgeOn && r.x > BRIDGE.x - 2 && r.x < BRIDGE.x + BRIDGE.w + 2;
+
+// ============================================================ game flow
+function newGame() {
+  score = 0; lives = 3; wave = 0; nextLifeAt = 20000; bridgeOn = true; bridgeBurn = 0;
+  enemies = []; eggs = []; parts = []; floaters = []; wyrm = null; hand = null; gameT = 0;
+  postMsg = ""; newBest = false; lastRank = 0;
+  spawnPlayer();
+  nextWave();
+  go("PLAY");
+}
+
+function spawnPlayer() {
+  player = makeRider(160, 122, "player");
+  player.face = 1; player.inv = 3; player.spawnT = 0.6;
+}
+
+function nextWave() {
+  wave++; waveT = 0; eggChain = 0; diedThisWave = false; clearT = -1; wyrm = null; hand = null;
+  if (wave === 3 && bridgeOn) bridgeBurn = 1.5;
+  const egg = wave % 5 === 0;
+  bannerText = egg ? `Wave ${wave}: Egg wave` : wave % 5 === 2 ? `Wave ${wave}: Survival` : `Wave ${wave}`;
+  bannerT = 2.2;
+  spawnQueue = [];
+  if (egg) {
+    const n = Math.min(4 + Math.floor(wave / 5), 8);
+    const spots = LEDGES.concat(GROUND).slice().sort(() => Math.random() - 0.5);
+    for (let i = 0; i < n; i++) {
+      const p = spots[i % spots.length];
+      eggs.push({ x: p.x + rand(6, p.w - 6), y: p.y - 3, vx: 0, vy: 0, t: 0, hatchAt: rand(9, 12), next: "bounder", rest: true });
+    }
+  } else {
+    const n = Math.min(3 + wave, 9);
+    for (let i = 0; i < n; i++) {
+      const r = Math.random();
+      let type = "bounder";
+      if (wave >= 2 && r < Math.min(0.15 + wave * 0.08, 0.6)) type = "hunter";
+      if (wave >= 5 && r < Math.min(0.05 + (wave - 4) * 0.05, 0.35)) type = "shadow";
+      spawnQueue.push(type);
+    }
+  }
+  spawnT = 1.2;
+  Sound.play("wave", 0.8);
+}
+
+function killPlayer(cause) {
+  if (!player || !player.alive) return;
+  player.alive = false; lives--; diedThisWave = true;
+  burst(player.x, player.y - 7, [255, 200, 120], 30, 60);
+  burst(player.x, player.y - 7, [250, 244, 232], 16, 40);
+  Sound.play("die"); buzz(80);
+  floater(cause, player.x, player.y - 20, EMBER);
+  respawnT = 1.8;
+  if (hand && hand.who === player) hand = null;
+}
+
+function defeat(e, byPlayer) {
+  e.alive = false;
+  burst(e.x, e.y - 7, TYPES[e.type].rider, 22, 50);
+  if (byPlayer) {
+    addScore(TYPES[e.type].pts, e.x, e.y - 18);
+    eggs.push({ x: e.x, y: e.y - 6, vx: e.vx * 0.6, vy: -40, t: 0, hatchAt: Math.max(5, 9 - wave * 0.3), next: TYPES[e.type].next, rest: false });
+    Sound.play("win"); buzz(30);
+  }
+  if (hand && hand.who === e) hand = null;
+}
+
+function gameOver() {
+  go("OVER");
+  bestWave = wave;
+  const list = store.get("scores", []);
+  const prevBest = list.length ? list[0].score : 0;
+  newBest = score > prevBest;
+  const e = { score, wave, day: Date.now() };
+  list.push(e); list.sort((a, b) => b.score - a.score);
+  const top = list.slice(0, 10); store.set("scores", top);
+  lastRank = top.indexOf(e) + 1;
+  submitScore();
+}
+
+// ============================================================ update
+function update(dt) {
+  stT += dt;
+  if (st === "PLAY") {
+    acc += dt;
+    while (acc >= STEP && st === "PLAY") { acc -= STEP; step(STEP); }
+  } else if (st === "TITLE" || st === "SCORES") {
+    acc += dt;
+    while (acc >= STEP) { acc -= STEP; attract(STEP); }
+  } else acc = 0;
+  for (const p of parts) { p.vy += 120 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
+  parts = parts.filter(p => p.life > 0);
+  for (const f of floaters) { f.y -= 14 * dt; f.life -= dt; }
+  floaters = floaters.filter(f => f.life > 0);
+}
+
+// title-screen background: a few enemies jousting among themselves
+function attract(dt) {
+  t += dt;
+  if (enemies.length < 4) {
+    const p = PADS[Math.floor(Math.random() * PADS.length)];
+    const types = ["bounder", "hunter", "shadow"];
+    enemies.push(makeRider(p[0], p[1], types[Math.floor(Math.random() * 3)]));
+  }
+  for (const e of enemies) {
+    if (e.spawnT > 0) { e.spawnT -= dt; continue; }
+    ai(e, dt, null);
+    if (physics(e, dt) === "lava") e.alive = false;
+  }
+  enemies = enemies.filter(e => e.alive);
+}
+
+function ai(e, dt, target) {
+  const T = TYPES[e.type];
+  e.flapCd -= dt; e.turnT -= dt;
+  let want;
+  if (target && target.alive) {
+    want = target.y - T.above;
+    const dx = wrapDx(target.x - e.x);
+    if (e.type !== "bounder" && Math.abs(dx) > 16) e.face = dx > 0 ? 1 : -1;
+  } else {
+    if (e.turnT <= 0) { e.target = rand(40, 140); e.turnT = rand(2, 4); if (Math.random() < 0.3) e.face = -e.face; }
+    want = e.target;
+  }
+  if (e.type === "bounder" && e.turnT <= 0) { e.turnT = rand(1.5, 3.5); e.target = rand(40, 140); if (Math.random() < 0.35) e.face = -e.face; }
+  if (e.type === "bounder") want = (want + e.target) / 2;
+  if (e.y > 140) want = Math.min(want, 110);
+  if (e.y > want + 3 && e.flapCd <= 0) {
+    flap(e, 0); e.flapCd = T.gap * rand(0.8, 1.25);
+  }
+  if (e.onGround) e.vx += e.face * 180 * dt;
+  else e.vx += e.face * 40 * dt;
+  e.vx = Math.max(-T.vmax, Math.min(T.vmax, e.vx));
+  if (e.flapAnim > 0) e.flapAnim -= dt;
+}
+
+function step(dt) {
+  t += dt; gameT += dt; waveT += dt;
+  if (bannerT > 0) bannerT -= dt;
+  if (bridgeBurn > 0) {
+    bridgeBurn -= dt;
+    if (Math.random() < 0.5) burst(rand(BRIDGE.x, BRIDGE.x + BRIDGE.w), BRIDGE.y, [255, 140, 60], 2, 30, 0.5);
+    if (bridgeBurn <= 0) { bridgeOn = false; Sound.play("grab", 0.6); }
+  }
+
+  // ---- player ----
+  if (player && player.alive) {
+    const p = player;
+    if (p.spawnT > 0) p.spawnT -= dt;
+    const dir = input.dir;
+    if (input.flapPressed) { flap(p, dir); Sound.play("flap", 0.5, rand(0.9, 1.1)); input.flapPressed = false; p.flapCd = 0.22; }
+    else if (input.flap) { p.flapCd -= dt; if (p.flapCd <= 0) { flap(p, dir); Sound.play("flap", 0.4, rand(0.9, 1.1)); p.flapCd = 0.22; } }
+    if (dir) {
+      if (p.onGround) { p.vx += dir * 260 * dt; p.vx = Math.max(-RUN_MAX, Math.min(RUN_MAX, p.vx)); p.face = dir; }
+      else { p.vx += dir * 30 * dt; }
+    } else if (p.onGround) p.vx *= 1 - 6 * dt;
+    if (p.flapAnim > 0) p.flapAnim -= dt;
+    if (p.inv > 0 && (dir || input.flap)) p.inv = Math.min(p.inv, 0.6);
+    if (p.inv > 0) p.inv -= dt;
+    if (physics(p, dt) === "lava") killPlayer("Into the Ember Sea");
+  } else {
+    respawnT -= dt;
+    if (respawnT <= 0) {
+      if (lives <= 0) { gameOver(); return; }
+      spawnPlayer();
+    }
+  }
+
+  // ---- enemies ----
+  spawnT -= dt;
+  if (spawnQueue.length && spawnT <= 0) {
+    const ok = PADS.filter(pd => !player || !player.alive || Math.abs(wrapDx(pd[0] - player.x)) > 50 || Math.abs(pd[1] - player.y) > 30);
+    const pd = (ok.length ? ok : PADS)[Math.floor(Math.random() * (ok.length || PADS.length))];
+    enemies.push(makeRider(pd[0], pd[1], spawnQueue.shift()));
+    spawnT = 1.1;
+  }
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    if (e.spawnT > 0) { e.spawnT -= dt; continue; }
+    ai(e, dt, player);
+    if (physics(e, dt) === "lava") { e.alive = false; burst(e.x, LAVA_Y, [255, 140, 60], 12, 30); }
+  }
+  // enemies bounce off each other
+  for (let i = 0; i < enemies.length; i++) for (let j = i + 1; j < enemies.length; j++) {
+    const a = enemies[i], b = enemies[j];
+    if (!a.alive || !b.alive || a.spawnT > 0 || b.spawnT > 0) continue;
+    const dx = wrapDx(a.x - b.x);
+    if (Math.abs(dx) < HALF * 2 && Math.abs(a.y - b.y) < TALL) {
+      const s = dx >= 0 ? 1 : -1;
+      a.vx = Math.abs(a.vx) * s; b.vx = -Math.abs(b.vx) * s; a.face = s; b.face = -s;
+    }
+  }
+
+  // ---- joust: player vs enemies ----
+  const p = player;
+  if (p && p.alive && p.spawnT <= 0) {
+    for (const e of enemies) {
+      if (!e.alive || e.spawnT > 0) continue;
+      const dx = wrapDx(e.x - p.x);
+      if (Math.abs(dx) >= HALF * 2 || Math.abs(e.y - p.y) >= TALL) continue;
+      const diff = e.y - p.y;   // positive: enemy lower, player wins
+      if (Math.abs(diff) < 3) {
+        const s = dx >= 0 ? 1 : -1;
+        p.vx = -s * 60; e.vx = s * 60; p.x = (p.x - s * 2 + AW) % AW;
+        Sound.play("clash", 0.7); buzz(15);
+        burst((p.x + e.x) / 2, p.y - 11, [255, 255, 255], 8, 40, 0.3);
+      } else if (diff > 0) {
+        defeat(e, true);
+        p.vy = Math.min(p.vy, -40);
+      } else if (p.inv <= 0) {
+        killPlayer("Unhorsed!");
+        e.vy = Math.min(e.vy, -30);
+        break;
+      }
+    }
+  }
+  enemies = enemies.filter(e => e.alive);
+
+  // ---- eggs ----
+  for (const g of eggs) {
+    g.t += dt;
+    if (g.hatched) {
+      g.hatchT -= dt;
+      if (g.hatchT <= 0) {
+        const e = makeRider(g.x, g.y, g.next); e.spawnT = 0; e.vy = -80; enemies.push(e);
+        g.dead = true; Sound.play("hatch", 0.7); burst(g.x, g.y - 5, [255, 255, 255], 10, 30);
+      }
+    } else if (g.t >= g.hatchAt) {
+      g.hatched = true; g.hatchT = 2.5; Sound.play("hatch", 0.6, 1.2);
+    }
+    if (!g.hatched || g.hatchT > 0) {
+      g.vy += G * dt; g.vx *= 1 - 1.5 * dt;
+      const py = g.y;
+      g.x = ((g.x + g.vx * dt) % AW + AW) % AW; g.y += g.vy * dt;
+      g.rest = false;
+      for (const pl of platforms()) {
+        if (g.x < pl.x || g.x > pl.x + pl.w) continue;
+        if (g.vy >= 0 && py <= pl.y - 3 + 0.5 && g.y >= pl.y - 3) {
+          g.y = pl.y - 3;
+          if (g.vy > 40) { g.vy = -g.vy * 0.35; } else { g.vy = 0; g.rest = true; g.vx *= 0.9; }
+        }
+      }
+      if (g.y > LAVA_Y) { g.dead = true; burst(g.x, LAVA_Y, [255, 140, 60], 6, 20); }
+    }
+    if (p && p.alive && !g.dead) {
+      if (Math.abs(wrapDx(g.x - p.x)) < 9 && g.y > p.y - TALL - 3 && g.y < p.y + 4) {
+        g.dead = true;
+        if (g.hatched) { addScore(1000, g.x, g.y - 8); floater("Hatchling!", g.x, g.y - 16, CYAN); }
+        else {
+          eggChain = Math.min(eggChain + 1, 4);
+          const pts = eggChain * 250 + (g.rest ? 0 : 500);
+          addScore(pts, g.x, g.y - 8);
+          if (!g.rest) floater("Mid-air catch!", g.x, g.y - 16, CYAN);
+        }
+        Sound.play("egg", 0.8, 1 + eggChain * 0.08); buzz(10);
+      }
+    }
+  }
+  eggs = eggs.filter(g => !g.dead);
+
+  // ---- the Ember Hand reaches up from the pit ----
+  if (!bridgeOn) {
+    if (!hand) {
+      const cands = (p && p.alive ? [p] : []).concat(enemies.filter(e => e.spawnT <= 0));
+      for (const r of cands) {
+        if (overPit(r) && r.y > 148 && Math.random() < 1.6 * dt) {
+          hand = { who: r, grip: 1, t: 0 }; r.grabbed = 1;
+          Sound.play("grab"); if (r === p) { buzz(40); floater("Flap to break free!", p.x, p.y - 24, EMBER); }
+          break;
+        }
+      }
+    } else {
+      const r = hand.who;
+      hand.t += dt;
+      if (!r.alive) hand = null;
+      else if (r === p && input.flapPressedHand) { hand.grip -= 0.25; input.flapPressedHand = false; }
+      else if (r !== p && Math.random() < 0.5 * dt) hand.grip = 0;
+      if (hand && hand.grip <= 0) { r.grabbed = 0; r.vy = -120; hand = null; }
+      else if (hand && r.y >= LAVA_Y - 1) {
+        if (r === p) killPlayer("The Ember Hand got you");
+        else { r.alive = false; burst(r.x, LAVA_Y, [255, 140, 60], 14, 30); }
+        r.grabbed = 0; hand = null;
+      }
+    }
+  }
+  input.flapPressedHand = false;
+
+  // ---- the wyrm hunts stragglers ----
+  const wyrmAt = Math.max(30, 55 - wave * 2);
+  if (!wyrm && waveT > wyrmAt && (enemies.length || spawnQueue.length || eggs.length)) {
+    const side = Math.random() < 0.5 ? -1 : 1;
+    wyrm = { x: side < 0 ? AW + 10 : -10, y: rand(40, 120), vx: -side * 100, face: -side, t: 0 };
+    Sound.play("screech"); floater("The wyrm awakens!", AW / 2, 70, EMBER);
+  }
+  if (wyrm) {
+    wyrm.t += dt;
+    const ty = p && p.alive ? p.y - 8 : 90;
+    wyrm.y += Math.max(-60, Math.min(60, (ty - wyrm.y) * 1.5)) * dt + Math.sin(wyrm.t * 5) * 20 * dt;
+    wyrm.y = Math.max(20, Math.min(150, wyrm.y));
+    wyrm.x = ((wyrm.x + wyrm.vx * dt) % AW + AW) % AW;
+    if (Math.random() < 0.25 * dt) { wyrm.vx = -wyrm.vx; wyrm.face = -wyrm.face; Sound.play("screech", 0.5); }
+    if (p && p.alive && p.spawnT <= 0) {
+      const dx = wrapDx(wyrm.x - p.x);
+      if (Math.abs(dx) < 14 && Math.abs(wyrm.y - (p.y - 8)) < 10) {
+        const headY = wyrm.y - 2;
+        const facing = Math.sign(dx) === p.face && wyrm.face === -p.face;
+        if (facing && Math.abs(headY - (p.y - 11)) < 5) {
+          addScore(1000, wyrm.x, wyrm.y - 10); floater("Wyrm slain!", wyrm.x, wyrm.y - 18, CYAN);
+          burst(wyrm.x, wyrm.y, [120, 230, 120], 30, 60); Sound.play("win", 1, 0.7); buzz(40);
+          wyrm = null;
+        } else if (p.inv <= 0) killPlayer("Eaten by the wyrm");
+      }
+    }
+  }
+
+  // ---- wave complete? ----
+  if (!enemies.length && !eggs.length && !spawnQueue.length && clearT < 0 && player && player.alive) {
+    clearT = 2;
+    if (!diedThisWave && wave % 5 === 2) { addScore(3000); floater("Survival bonus +3000", AW / 2, 80, CYAN); }
+    wyrm = null;
+  }
+  if (clearT >= 0) { clearT -= dt; if (clearT < 0) nextWave(); }
+}
+
+// ============================================================ community leaderboard
+async function sb(path, body) {
+  const opt = { method: body === undefined ? "GET" : "POST", headers: { apikey: SB_KEY, "Content-Type": "application/json" } };
+  if (body !== undefined) opt.body = JSON.stringify(body);
+  const r = await fetch(SB_URL + "/rest/v1/" + path, opt);
+  const txt = await r.text();
+  let d = null; try { d = txt ? JSON.parse(txt) : null; } catch (e) { d = txt; }
+  if (!r.ok) throw new Error((d && (d.message || d.hint)) || "HTTP " + r.status);
+  return d;
+}
+const NICK_RE = /^[A-Za-z0-9 _.-]{2,16}$/;
+function askNick() {
+  const n = window.prompt("Pick a nickname for the community leaderboard (2-16 letters, numbers, spaces, . _ -):", nickname || "");
+  if (n === null) return false;
+  const v = n.trim();
+  if (!NICK_RE.test(v)) { window.alert("That nickname won't work. Use 2-16 letters, numbers, spaces, dots, dashes or underscores."); return false; }
+  nickname = v; store.set("nick", v); return true;
+}
+let pendingPost = false;
+function submitScore(interactive) {
+  pendingPost = false;
+  if (!postScores || score <= 0) return;
+  const prev = store.get("postedBest", 0);
+  if (score <= prev) { postMsg = `Community: your posted best is ${prev}`; postColor = MUTED; return; }
+  if (!nickname) {
+    if (!interactive) { pendingPost = true; postMsg = "Tap Post score to join the community board"; postColor = CYAN; return; }
+    if (!askNick()) { pendingPost = true; return; }
+  }
+  postMsg = "Posting…"; postColor = MUTED;
+  const s = score;
+  sb("rpc/submit_skylance", { p_nickname: nickname, p_score: s, p_wave: wave, p_duration_s: Math.max(1, gameT), p_platform: PLATFORM, p_version: VERSION })
+    .then(() => { store.set("postedBest", s); postMsg = `Posted to the community board as ${nickname}`; postColor = CYAN; comm.key = ""; })
+    .catch(e => { postMsg = "Couldn't post: " + (e.message || e); postColor = "rgb(255,150,150)"; });
+}
+function sinceFor(i) {
+  if (i === 2) return "-infinity";
+  const d = new Date();
+  if (i === 0) d.setHours(0, 0, 0, 0); else d.setDate(d.getDate() - 7);
+  return d.toISOString();
+}
+function fetchBoard() {
+  const k = "r" + commRange;
+  if (comm.key === k) return;
+  comm = { key: k, list: [], loading: true, error: "" };
+  sb("rpc/get_skylance_board", { p_since: sinceFor(commRange), p_limit: 50 })
+    .then(l => { if (comm.key === k) { comm.list = l || []; comm.loading = false; } })
+    .catch(e => { if (comm.key === k) { comm.error = String(e.message || e); comm.loading = false; } });
+}
+
+// ============================================================ input
+function regionInput() {
+  // left half of the screen steers (left or right of the divider), right half flaps
+  let dir = 0, fl = false;
+  const div = leftDivider();
+  for (const tp of touches.values()) {
+    if (tp.x < Wpx / 2) dir = tp.x < div ? -1 : 1;
+    else fl = true;
+  }
+  if (keyDir.l) dir = -1;
+  if (keyDir.r) dir = 1;
+  if (keyDir.l && keyDir.r) dir = 0;
+  input.dir = dir;
+  input.flap = fl || keyFlap;
+}
+function pressFlap() { input.flapPressed = true; input.flapPressedHand = true; }
+
+const hitBtn = (x, y) => { for (let i = buttons.length - 1; i >= 0; i--) { const b = buttons[i]; if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b; } return null; };
+
+cv.addEventListener("pointerdown", e => {
+  e.preventDefault(); Sound.unlock();
+  const x = e.clientX, y = e.clientY;
+  if (st === "PLAY") {
+    const b = hitBtn(x, y);
+    if (b) { b.action(); return; }
+    touches.set(e.pointerId, { x, y });
+    if (x >= Wpx / 2) pressFlap();
+    regionInput();
+  } else if (stT > 0.25) {
+    const b = hitBtn(x, y);
+    if (b) { Sound.play("click"); buzz(5); b.action(); }
+  }
+}, { passive: false });
+cv.addEventListener("pointermove", e => {
+  if (!touches.has(e.pointerId)) return;
+  const tp = touches.get(e.pointerId), wasRight = tp.x >= Wpx / 2;
+  tp.x = e.clientX; tp.y = e.clientY;
+  if (!wasRight && tp.x >= Wpx / 2) pressFlap();
+  regionInput();
+});
+const endTouch = e => { touches.delete(e.pointerId); regionInput(); };
+cv.addEventListener("pointerup", endTouch);
+cv.addEventListener("pointercancel", endTouch);
+cv.addEventListener("contextmenu", e => e.preventDefault());
+window.addEventListener("keydown", e => {
+  Sound.unlock();
+  const k = e.key;
+  if (k === "ArrowLeft" || k === "a" || k === "A") keyDir.l = true;
+  else if (k === "ArrowRight" || k === "d" || k === "D") keyDir.r = true;
+  else if (k === " " || k === "ArrowUp" || k === "w" || k === "W") { if (!keyFlap) pressFlap(); keyFlap = true; e.preventDefault(); }
+  else if (k === "Escape" || k === "p" || k === "P") window.onAndroidBack();
+  else if (k === "Enter" && (st === "TITLE" || st === "OVER")) newGame();
+  regionInput();
+});
+window.addEventListener("keyup", e => {
+  const k = e.key;
+  if (k === "ArrowLeft" || k === "a" || k === "A") keyDir.l = false;
+  else if (k === "ArrowRight" || k === "d" || k === "D") keyDir.r = false;
+  else if (k === " " || k === "ArrowUp" || k === "w" || k === "W") keyFlap = false;
+  regionInput();
+});
+document.addEventListener("visibilitychange", () => { if (document.hidden && st === "PLAY") go("PAUSE"); });
+function go(s) { st = s; stT = 0; touches.clear(); regionInput(); }
+// Android back button (and Escape): returns true if the game handled it
+window.onAndroidBack = () => {
+  if (st === "PLAY") { go("PAUSE"); return true; }
+  if (st === "PAUSE") { go("PLAY"); return true; }
+  if (st === "SCORES" || st === "OVER") { toTitle(); return true; }
+  return false;
+};
+window.onAndroidPause = () => { if (st === "PLAY") go("PAUSE"); };
+function toTitle() { enemies = []; eggs = []; wyrm = null; hand = null; bridgeOn = true; go("TITLE"); }
+
+// ============================================================ layout
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 3);
+  Wpx = window.innerWidth; Hpx = window.innerHeight;
+  cv.width = Math.round(Wpx * dpr); cv.height = Math.round(Hpx * dpr);
+  S = Math.min(Wpx / AW, Hpx / AH);
+  OX = (Wpx - AW * S) / 2; OY = (Hpx - AH * S) / 2;
+}
+window.addEventListener("resize", resize);
+function ctlSize() { return Math.max(56, Math.min(92, Hpx * 0.2)); }
+function leftDivider() { const b = ctlSize(), m = 12; return m + b + 4; }
+
+// ============================================================ drawing
+function label(s, x, y, size, color, bold = false, align = "center") {
+  ctx.font = `${bold ? 700 : 400} ${size}px system-ui,-apple-system,Segoe UI,Roboto,sans-serif`;
+  ctx.textAlign = align; ctx.fillStyle = color; ctx.fillText(s, x, y);
+}
+function rrect(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
+function button(x, y, w, h, s, opt, action) {
+  const o = Object.assign({ primary: false, selected: false, enabled: true, size: 16 }, opt || {});
+  rrect(x, y, w, h, 12);
+  if (o.primary) { ctx.fillStyle = o.enabled ? GOLD : "rgba(255,196,87,0.3)"; ctx.fill(); }
+  else if (o.selected) { ctx.fillStyle = "rgba(255,196,87,0.25)"; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = GOLD; ctx.stroke(); }
+  else { ctx.fillStyle = "rgba(255,255,255,0.14)"; ctx.fill(); }
+  label(s, x + w / 2, y + h / 2 + o.size * 0.36, o.size, o.primary ? "rgb(50,26,4)" : o.enabled ? INK : "rgba(250,244,232,0.35)", o.primary || o.selected);
+  if (o.enabled && action) buttons.push({ x, y, w, h, action });
+}
+
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, Hpx);
+  g.addColorStop(0, "rgb(20,12,40)"); g.addColorStop(0.65, "rgb(58,24,70)"); g.addColorStop(1, "rgb(120,40,40)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, Wpx, Hpx);
+}
+
+function arena(fn) {
+  ctx.save(); ctx.translate(OX, OY); ctx.scale(S, S);
+  ctx.beginPath(); ctx.rect(0, 0, AW, AH); ctx.clip();
+  fn();
+  ctx.restore();
+}
+
+function drawWorld() {
+  // distant sky castle and stars
+  ctx.fillStyle = "rgba(255,255,255,0.5)";
+  for (let i = 0; i < 40; i++) { const sx = (i * 73.3) % AW, sy = (i * 37.7) % 90; ctx.fillRect(sx, sy, 0.6, 0.6); }
+  ctx.fillStyle = "rgba(30,14,50,0.85)";
+  ctx.beginPath(); ctx.moveTo(0, 150);
+  const towers = [[20, 110], [45, 95], [70, 118], [250, 112], [275, 92], [300, 116]];
+  for (const [x, h] of towers) { ctx.lineTo(x - 8, 150); ctx.lineTo(x - 8, h); ctx.lineTo(x, h - 10); ctx.lineTo(x + 8, h); ctx.lineTo(x + 8, 150); }
+  ctx.lineTo(AW, 150); ctx.lineTo(AW, AH); ctx.lineTo(0, AH); ctx.closePath(); ctx.fill();
+
+  // ember sea
+  const lg = ctx.createLinearGradient(0, LAVA_Y - 4, 0, AH);
+  lg.addColorStop(0, "rgb(255,170,70)"); lg.addColorStop(0.3, "rgb(230,80,30)"); lg.addColorStop(1, "rgb(110,20,10)");
+  ctx.fillStyle = lg;
+  ctx.beginPath(); ctx.moveTo(0, AH);
+  for (let x = 0; x <= AW; x += 4) ctx.lineTo(x, LAVA_Y + Math.sin(x * 0.08 + t * 2) * 1.2 + Math.sin(x * 0.03 - t) * 0.8);
+  ctx.lineTo(AW, AH); ctx.closePath(); ctx.fill();
+
+  // platforms
+  for (const p of platforms()) {
+    const burning = p.bridge && bridgeBurn > 0;
+    ctx.fillStyle = p.ground ? "rgb(70,52,62)" : "rgb(92,78,110)";
+    ctx.fillRect(p.x, p.y, p.w, PH + (p.ground ? 4 : 0));
+    ctx.fillStyle = burning ? rgba(255, 140, 60, 0.6 + 0.4 * Math.sin(t * 20)) : "rgb(170,150,200)";
+    ctx.fillRect(p.x, p.y, p.w, 1.2);
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    for (let x = p.x + 6; x < p.x + p.w; x += 10) ctx.fillRect(x, p.y + 2, 1, PH - 2);
+  }
+
+  // eggs
+  for (const g of eggs) {
+    if (g.hatched) {
+      // hatchling: a little rider waiting for a mount
+      const bob = Math.sin(t * 8) * 0.5;
+      ctx.fillStyle = "rgb(230,220,200)"; ctx.fillRect(g.x - 2, g.y - 6 + bob, 4, 6);
+      ctx.fillStyle = "rgb(200,190,170)"; ctx.beginPath(); ctx.arc(g.x, g.y - 7 + bob, 2, 0, 6.283); ctx.fill();
+    } else {
+      const warn = g.hatchAt - g.t < 2 ? Math.sin(t * 20) * 0.6 : 0;
+      ctx.fillStyle = "rgb(245,236,210)";
+      ctx.beginPath(); ctx.ellipse(g.x + warn, g.y, 2.4, 3, 0, 0, 6.283); ctx.fill();
+      ctx.fillStyle = "rgba(200,120,60,0.6)"; ctx.fillRect(g.x - 1 + warn, g.y - 1, 1, 1); ctx.fillRect(g.x + 0.6 + warn, g.y + 1, 1, 1);
+    }
+  }
+
+  // enemies and player
+  for (const e of enemies) drawRider(e, false);
+  if (player && player.alive && (st === "PLAY" || st === "PAUSE" || st === "OVER")) {
+    if (!(player.inv > 0 && Math.floor(t * 12) % 2 === 0)) drawRider(player, true);
+  }
+
+  // ember hand
+  if (hand) {
+    const r = hand.who, hx = r.x, top = r.y + 2;
+    ctx.fillStyle = "rgb(255,110,40)";
+    ctx.beginPath(); ctx.moveTo(hx - 4, LAVA_Y + 4); ctx.lineTo(hx - 2.5, top + 3); ctx.lineTo(hx + 2.5, top + 3); ctx.lineTo(hx + 4, LAVA_Y + 4); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "rgb(255,170,80)";
+    for (let k = -2; k <= 2; k++) ctx.fillRect(hx + k * 1.6 - 0.5, top - 1, 1, 4);
+  }
+
+  // wyrm
+  if (wyrm) drawWyrm(wyrm);
+
+  for (const p of parts) { ctx.fillStyle = rgba(p.c[0], p.c[1], p.c[2], Math.min(1, p.life * 2)); ctx.fillRect(p.x - 0.6, p.y - 0.6, 1.2, 1.2); }
+  ctx.textAlign = "center"; ctx.font = "700 7px system-ui,sans-serif";
+  for (const f of floaters) { ctx.globalAlpha = Math.min(1, f.life * 1.5); ctx.fillStyle = f.c; ctx.fillText(f.s, Math.min(Math.max(f.x, 30), AW - 30), f.y); }
+  ctx.globalAlpha = 1;
+}
+
+function drawRider(r, isPlayer) {
+  const appear = r.spawnT > 0 ? 1 - r.spawnT / 0.8 : 1;
+  if (appear < 1) {
+    ctx.strokeStyle = rgba(255, 255, 255, 0.6 * (1 - appear)); ctx.lineWidth = 0.6;
+    ctx.beginPath(); ctx.arc(r.x, r.y - 7, 10 * (1 - appear) + 2, 0, 6.283); ctx.stroke();
+    ctx.globalAlpha = appear;
+  }
+  const x = r.x, y = r.y, f = r.face;
+  // giant swift (player gold-white, enemies dusky)
+  const body = isPlayer ? "rgb(240,220,160)" : "rgb(110,90,80)";
+  const wing = isPlayer ? "rgb(255,196,87)" : "rgb(80,62,58)";
+  ctx.fillStyle = body;
+  ctx.beginPath(); ctx.ellipse(x, y - 5, 6, 3.2, 0, 0, 6.283); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + f * 5.5, y - 7, 2.2, 0, 6.283); ctx.fill();
+  ctx.fillStyle = "rgb(255,170,60)";
+  ctx.beginPath(); ctx.moveTo(x + f * 7.4, y - 7.6); ctx.lineTo(x + f * 10, y - 7); ctx.lineTo(x + f * 7.4, y - 6.3); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "rgb(20,10,20)"; ctx.fillRect(x + f * 6 - 0.4, y - 7.8, 0.8, 0.8);
+  // tail
+  ctx.fillStyle = wing;
+  ctx.beginPath(); ctx.moveTo(x - f * 5, y - 5); ctx.lineTo(x - f * 10, y - 7); ctx.lineTo(x - f * 9, y - 4); ctx.closePath(); ctx.fill();
+  // wing: up or down
+  const up = r.flapAnim > 0 || (!r.onGround && Math.sin(t * 18) > 0.6);
+  ctx.beginPath();
+  if (r.onGround && !r.flapAnim) { ctx.moveTo(x - f * 3, y - 6); ctx.lineTo(x + f * 2, y - 6); ctx.lineTo(x - f * 4, y - 3.5); }
+  else if (up) { ctx.moveTo(x - f * 2, y - 6); ctx.lineTo(x + f * 3, y - 6); ctx.lineTo(x - f * 4, y - 13); }
+  else { ctx.moveTo(x - f * 2, y - 5); ctx.lineTo(x + f * 3, y - 5); ctx.lineTo(x - f * 3, y + 2); }
+  ctx.closePath(); ctx.fill();
+  // legs
+  ctx.strokeStyle = "rgb(255,170,60)"; ctx.lineWidth = 0.7;
+  const run = r.onGround && Math.abs(r.vx) > 5 ? Math.sin(t * 25) * 1.5 : 0;
+  ctx.beginPath(); ctx.moveTo(x - 1, y - 2.5); ctx.lineTo(x - 1 + run, y); ctx.moveTo(x + 1, y - 2.5); ctx.lineTo(x + 1 - run, y); ctx.stroke();
+  // rider
+  const rc = isPlayer ? [215, 225, 240] : TYPES[r.type].rider;
+  ctx.fillStyle = rgba(rc[0], rc[1], rc[2], 1);
+  ctx.fillRect(x - 1.8, y - 12, 3.6, 4.5);
+  ctx.beginPath(); ctx.arc(x, y - 13, 1.9, 0, 6.283); ctx.fill();
+  if (isPlayer) { ctx.fillStyle = GOLD; ctx.fillRect(x - 2, y - 15.2, 4, 0.9); }
+  // lance
+  ctx.strokeStyle = isPlayer ? "rgb(255,230,170)" : "rgb(200,190,180)"; ctx.lineWidth = 0.8;
+  ctx.beginPath(); ctx.moveTo(x - f * 3, y - 10); ctx.lineTo(x + f * 9, y - 11.5); ctx.stroke();
+  if (isPlayer && r.inv > 0) {
+    ctx.strokeStyle = "rgba(120,230,255,0.6)"; ctx.lineWidth = 0.5;
+    ctx.beginPath(); ctx.arc(x, y - 7, 10, 0, 6.283); ctx.stroke();
+  }
+  if (r.grabbed) { ctx.fillStyle = "rgba(255,120,60,0.3)"; ctx.beginPath(); ctx.arc(x, y - 6, 9, 0, 6.283); ctx.fill(); }
+  ctx.globalAlpha = 1;
+}
+
+function drawWyrm(w) {
+  const x = w.x, y = w.y, f = w.face, flapY = Math.sin(w.t * 10) * 6;
+  ctx.fillStyle = "rgb(70,150,90)";
+  ctx.beginPath(); ctx.ellipse(x, y, 9, 3, 0, 0, 6.283); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(x - f * 8, y); ctx.lineTo(x - f * 18, y - 2); ctx.lineTo(x - f * 8, y + 2); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "rgb(50,110,70)";
+  ctx.beginPath(); ctx.moveTo(x - 3, y - 1); ctx.lineTo(x + 3, y - 1); ctx.lineTo(x, y - 10 + flapY); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "rgb(90,180,110)";
+  ctx.beginPath(); ctx.moveTo(x + f * 8, y - 3); ctx.lineTo(x + f * 16, y - 2); ctx.lineTo(x + f * 9, y + 1); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "rgb(255,230,80)"; ctx.fillRect(x + f * 11 - 0.5, y - 2.5, 1, 1);
+}
+
+function drawControls() {
+  const b = ctlSize(), m = 12, yb = Hpx - b - m;
+  const held = input.dir;
+  const btn = (x, sym, on) => {
+    rrect(x, yb, b, b, 16); ctx.fillStyle = on ? "rgba(255,196,87,0.35)" : "rgba(255,255,255,0.12)"; ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(255,255,255,0.3)"; ctx.stroke();
+    label(sym, x + b / 2, yb + b / 2 + b * 0.14, b * 0.42, "rgba(255,255,255,0.85)", true);
+  };
+  btn(m, "◀", held < 0); btn(m + b + 8, "▶", held > 0);
+  const fr = b * 0.62, fx = Wpx - m - fr - 6, fy = Hpx - m - fr - 6;
+  ctx.beginPath(); ctx.arc(fx, fy, fr, 0, 6.283);
+  ctx.fillStyle = input.flap ? "rgba(255,196,87,0.45)" : "rgba(255,255,255,0.14)"; ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(255,255,255,0.3)"; ctx.stroke();
+  label("FLAP", fx, fy + 6, Math.max(14, fr * 0.36), "rgba(255,255,255,0.85)", true);
+}
+
+function drawHud() {
+  label(String(score), 16, 30, 22, INK, true, "left");
+  label(`Wave ${wave}`, Wpx / 2, 28, 16, MUTED, true);
+  for (let i = 0; i < Math.min(lives, 8); i++) {
+    ctx.fillStyle = GOLD; ctx.beginPath(); ctx.ellipse(18 + i * 16, 44, 5, 3, 0, 0, 6.283); ctx.fill();
+  }
+  const pr = { x: Wpx - 56, y: 10, w: 44, h: 40 };
+  rrect(pr.x, pr.y, pr.w, pr.h, 10); ctx.fillStyle = "rgba(255,255,255,0.15)"; ctx.fill();
+  ctx.fillStyle = INK; ctx.fillRect(pr.x + 15, pr.y + 12, 4, 16); ctx.fillRect(pr.x + 25, pr.y + 12, 4, 16);
+  if (st === "PLAY") buttons.push(Object.assign({ action: () => go("PAUSE") }, pr));
+  if (bannerT > 0) {
+    ctx.globalAlpha = Math.min(1, bannerT * 2);
+    label(bannerText, Wpx / 2, Hpx * 0.3, 30, GOLD, true);
+    if (wave === 3 && bridgeBurn > 0) label("The bridge is burning!", Wpx / 2, Hpx * 0.3 + 30, 16, EMBER, true);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function panel(x, y, w, h) { rrect(x, y, w, h, 20); ctx.fillStyle = PANEL; ctx.fill(); }
+
+function drawTitle() {
+  ctx.fillStyle = "rgba(10,5,20,0.45)"; ctx.fillRect(0, 0, Wpx, Hpx);
+  const cx = Wpx / 2, top = Math.max(24, Hpx * 0.1);
+  label("SKYLANCE", cx, top + 44, Math.min(64, Wpx * 0.09), GOLD, true);
+  label("Strike from above. Grab the eggs. Beware the Ember Sea.", cx, top + 74, 15, INK);
+  const bw = Math.min(260, Wpx * 0.4), bx = cx - bw / 2;
+  let y = top + 96;
+  button(bx, y, bw, 52, "Play", { primary: true, size: 20 }, newGame); y += 62;
+  button(bx, y, bw, 44, "High scores", {}, () => { scoresView = "mine"; go("SCORES"); }); y += 54;
+  const half = (bw - 8) / 2;
+  button(bx, y, half, 40, Sound.enabled ? "Sound: on" : "Sound: off", { size: 13 }, () => { Sound.enabled = !Sound.enabled; store.set("sound", Sound.enabled); });
+  button(bx + half + 8, y, half, 40, "How to play", { size: 13 }, () => go("HELP"));
+  const best = store.get("scores", []);
+  label(`best ${best.length ? best[0].score : 0} · v${VERSION}${NATIVE ? "" : " web"}`, cx, Hpx - 14, 12, MUTED);
+}
+
+function drawHelp() {
+  ctx.fillStyle = "rgba(10,5,20,0.6)"; ctx.fillRect(0, 0, Wpx, Hpx);
+  const w = Math.min(560, Wpx - 40), x = (Wpx - w) / 2, y = 16, h = Hpx - 32;
+  panel(x, y, w, h);
+  label("How to play", Wpx / 2, y + 40, 24, GOLD, true);
+  const lines = [
+    "Left side: steer with ◀ ▶. Right side: tap FLAP (hold to keep flapping).",
+    "When you crash into an enemy knight, the higher lance wins.",
+    "Level lances just bounce off each other.",
+    "Beaten knights drop eggs. Grab them before they hatch: each one in a row is",
+    "worth more, and catching one in mid-air is worth +500.",
+    "From wave 3 the bridge burns, and the Ember Hand grabs anyone flying low",
+    "over the pit. Flap hard to break free.",
+    "Take too long and the wyrm comes. Only a lance to its face stops it.",
+    "Red knights are slow, silver ones hunt you, blue ones are deadly.",
+    "Extra life every 20,000 points. Keyboard: arrows or A/D, Space to flap.",
+  ];
+  let ly = y + 74;
+  for (const l of lines) { label(l, Wpx / 2, ly, 13.5, INK); ly += Math.min(24, (h - 130) / lines.length); }
+  button(Wpx / 2 - 80, y + h - 56, 160, 42, "Back", {}, toTitle);
+}
+
+function drawPause() {
+  ctx.fillStyle = "rgba(10,5,20,0.6)"; ctx.fillRect(0, 0, Wpx, Hpx);
+  const w = 280, x = (Wpx - w) / 2, y = Hpx / 2 - 100;
+  panel(x, y, w, 200);
+  label("Paused", Wpx / 2, y + 46, 28, INK, true);
+  button(x + 20, y + 68, w - 40, 50, "Resume", { primary: true }, () => go("PLAY"));
+  button(x + 20, y + 128, w - 40, 44, "Quit to title", {}, toTitle);
+}
+
+function drawOver() {
+  ctx.fillStyle = "rgba(10,5,20,0.55)"; ctx.fillRect(0, 0, Wpx, Hpx);
+  const w = Math.min(380, Wpx - 40), h = Math.min(300, Hpx - 30), x = (Wpx - w) / 2, y = (Hpx - h) / 2;
+  panel(x, y, w, h);
+  label("Game over", Wpx / 2, y + 40, 26, EMBER, true);
+  label(String(score), Wpx / 2, y + 92, 46, GOLD, true);
+  label(newBest ? "New best!" : lastRank ? `High score #${lastRank}` : `Reached wave ${wave}`, Wpx / 2, y + 118, 15, newBest || lastRank ? GOLD : MUTED, newBest);
+  label(`Wave ${wave}`, Wpx / 2, y + 140, 13, INK);
+  if (postMsg) label(postMsg.slice(0, 50), Wpx / 2, y + 162, 12, postColor);
+  if (pendingPost) button(x + w - 128, y + 12, 116, 32, "Post score", { selected: true, size: 12 }, () => submitScore(true));
+  const half = (w - 48) / 2;
+  button(x + 20, y + h - 64, half, 46, "Play again", { primary: true }, newGame);
+  button(x + 28 + half, y + h - 64, half, 46, "Title", {}, toTitle);
+}
+
+function drawScores() {
+  ctx.fillStyle = "rgba(10,5,20,0.6)"; ctx.fillRect(0, 0, Wpx, Hpx);
+  const w = Math.min(560, Wpx - 32), x = (Wpx - w) / 2, y = 10, h = Hpx - 20;
+  panel(x, y, w, h);
+  label("High scores", x + 20, y + 34, 22, GOLD, true, "left");
+  const tw = 110;
+  button(x + w - tw * 2 - 28, y + 12, tw, 34, "Mine", { selected: scoresView === "mine", size: 13 }, () => { scoresView = "mine"; });
+  button(x + w - tw - 20, y + 12, tw, 34, "Community", { selected: scoresView === "comm", size: 13 }, () => { scoresView = "comm"; fetchBoard(); });
+  let ly = y + 70;
+  const bottom = y + h - 56, lx = x + 24, rx = x + w - 24;
+  if (scoresView === "comm") {
+    const names = ["Today", "This week", "All-time"], sw = (w - 48 - 16) / 3;
+    for (let i = 0; i < 3; i++) button(lx + i * (sw + 8), ly - 10, sw, 30, names[i], { selected: commRange === i, size: 12 }, () => { commRange = i; fetchBoard(); });
+    ly += 42;
+    fetchBoard();
+    if (comm.loading) label("Loading…", Wpx / 2, ly + 10, 14, MUTED);
+    else if (comm.error) { label("Couldn't load the board:", Wpx / 2, ly + 10, 14, "rgb(255,150,150)"); label(comm.error.slice(0, 60), Wpx / 2, ly + 30, 12, MUTED); }
+    else if (!comm.list.length) label("No scores yet. Be the first!", Wpx / 2, ly + 10, 14, MUTED);
+    else {
+      const rows = Math.max(1, Math.floor((bottom - ly) / 22));
+      comm.list.slice(0, rows).forEach((e, i) => {
+        const col = i === 0 ? GOLD : e.nickname === nickname ? CYAN : INK;
+        label(`${i + 1}`, lx, ly, 13, col, i === 0, "left");
+        label(e.nickname, lx + 28, ly, 14, col, true, "left");
+        label(`wave ${e.wave} · ${e.platform === "android" ? "app" : "web"}`, rx - 70, ly, 12, MUTED, false, "right");
+        label(String(e.score), rx, ly, 14, col, true, "right");
+        ly += 22;
+      });
+    }
+  } else {
+    const list = store.get("scores", []);
+    if (!list.length) label("No games yet", Wpx / 2, ly + 10, 14, MUTED);
+    const rows = Math.max(1, Math.floor((bottom - ly) / 22));
+    list.slice(0, rows).forEach((e, i) => {
+      const col = i === 0 ? GOLD : INK;
+      label(`${i + 1}`, lx, ly, 13, col, i === 0, "left");
+      label(String(e.score), lx + 28, ly, 15, col, true, "left");
+      label(`wave ${e.wave}`, Wpx / 2, ly, 12, MUTED);
+      label(new Date(e.day).toLocaleDateString(undefined, { month: "short", day: "numeric" }), rx, ly, 12, MUTED, false, "right");
+      ly += 22;
+    });
+  }
+  const bw = (w - 64) / 3;
+  button(x + 20, y + h - 50, bw, 40, "Back", {}, toTitle);
+  button(x + 32 + bw, y + h - 50, bw, 40, nickname ? "Nickname" : "Set name", { size: 13 }, () => askNick());
+  button(x + 44 + bw * 2, y + h - 50, bw, 40, postScores ? "Posting: on" : "Posting: off", { selected: postScores, size: 12 }, () => { postScores = !postScores; store.set("post", postScores); });
+}
+
+function drawRotate() {
+  drawBackground();
+  label("Turn your phone sideways", Wpx / 2, Hpx / 2 - 10, 22, GOLD, true);
+  label("Skylance plays in landscape", Wpx / 2, Hpx / 2 + 20, 15, MUTED);
+}
+
+// ============================================================ main loop
+function frame(ms) {
+  const dt = lastMs ? Math.min(0.05, (ms - lastMs) / 1000) : 0;
+  lastMs = ms;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  buttons = [];
+  if (Hpx > Wpx * 1.05 && !NATIVE) { drawRotate(); requestAnimationFrame(frame); return; }
+  update(dt);
+  drawBackground();
+  arena(drawWorld);
+  if (st === "PLAY" || st === "PAUSE") { drawHud(); if (st === "PLAY") drawControls(); }
+  if (st === "PAUSE") drawPause();
+  else if (st === "TITLE") drawTitle();
+  else if (st === "HELP") drawHelp();
+  else if (st === "OVER") drawOver();
+  else if (st === "SCORES") drawScores();
+  requestAnimationFrame(frame);
+}
+
+window.__skylance = () => ({ player, enemies, eggs, score, wave, lives, st });
+resize();
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

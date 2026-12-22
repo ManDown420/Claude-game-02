@@ -1,0 +1,41 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # lets the workflow publish releases
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build debug APK
+        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon --stacktrace
+      - name: Name the APK with its version
+        run: |
+          V=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          mkdir -p out
+          cp app/build/outputs/apk/debug/app-debug.apk "out/Skylance-v$V.apk"
+          echo "APP_VERSION=$V" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Skylance-v${{ env.APP_VERSION }}
+          path: out/Skylance-v${{ env.APP_VERSION }}.apk
+      - name: Publish a release anyone can download
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          name: Skylance v${{ env.APP_VERSION }}
+          body: |
+            Download **Skylance-v${{ env.APP_VERSION }}.apk** below and open it on an Android phone.
+            Android will ask you to allow installing apps from this source the first time.
+          files: out/Skylance-v${{ env.APP_VERSION }}.apk
+          overwrite_files: true
+          make_latest: true
